@@ -1,0 +1,748 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Choices Between Dots</title>
+
+  <style>
+    @font-face{
+      font-family:"PPKyoto";
+      src:url("./PPKyoto-RegularItalic.otf") format("opentype");
+      font-style: italic;
+      font-weight: 400;
+      font-display: swap;
+    }
+
+    :root{
+      --bg: #E6E7EA;
+      --ink: rgba(14,15,18,0.95);
+      --ui: rgba(0,0,0,0.62);
+      --ui2: rgba(0,0,0,0.28);
+    }
+
+    html,body{ margin:0; height:100%; overflow:hidden; background:var(--bg); }
+    canvas{ position:fixed; inset:0; width:100vw; height:100vh; display:block; cursor:crosshair; }
+
+    .ui{
+      position:fixed; top:16px; left:16px; z-index:10;
+      display:flex; gap:14px; align-items:baseline;
+      user-select:none;
+      font-family:"PPKyoto", serif;
+      font-style: italic;
+      mix-blend-mode:multiply;
+    }
+    .ui-link{
+      appearance:none; border:0; background:transparent; padding:0; margin:0;
+      font:inherit; color:var(--ui); cursor:pointer;
+      border-bottom:1px solid var(--ui2);
+      padding-bottom:2px; letter-spacing:.01em;
+    }
+    .ui-link:hover{ color:rgba(0,0,0,0.84); border-bottom-color:rgba(0,0,0,0.42); }
+    .hint{
+      font-size:14px; color:rgba(0,0,0,0.48); letter-spacing:.01em;
+      max-width:min(820px, calc(100vw - 60px));
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="ui">
+    <button id="resetBtn" class="ui-link">Reset</button>
+    <button id="saveBtn" class="ui-link">Save PNG</button>
+    <div class="hint"></div>
+  </div>
+
+  <canvas id="c"></canvas>
+
+  <script>
+    // ======== Safety: show errors if any
+    window.addEventListener("error", (e)=>{
+      console.log("ERR:", e.message, e.filename, e.lineno);
+    });
+
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d", { alpha:true });
+
+    const DPR = () => Math.min(1.35, window.devicePixelRatio || 1);
+    const rand = (a,b)=> a + Math.random()*(b-a);
+    const randi = (a,b)=> Math.floor(rand(a,b+1));
+    const clamp = (v,a,b)=> Math.max(a, Math.min(b,v));
+    const dist = (a,b)=> Math.hypot(a.x-b.x, a.y-b.y);
+
+    function hexToRgb(hex){
+      const h = hex.replace("#","");
+      return { r:parseInt(h.slice(0,2),16), g:parseInt(h.slice(2,4),16), b:parseInt(h.slice(4,6),16) };
+    }
+    function rgba(rgb,a){ return `rgba(${rgb.r},${rgb.g},${rgb.b},${a})`; }
+    function hash(n){ const x = Math.sin(n)*43758.5453123; return x - Math.floor(x); }
+
+    const BG = { hex:"#E6E7EA", rgb:hexToRgb("#E6E7EA") };
+    const INK = "rgba(14,15,18,0.95)";
+    const PAPER_HI = "rgba(255,255,255,0.55)";
+
+    // ---- Grain
+    const grainTile = document.createElement("canvas");
+    const gctx = grainTile.getContext("2d");
+    let grainPattern = null;
+    let gOffX=0, gOffY=0, gVelX=0.35, gVelY=0.22;
+
+    function rebuildGrain(){
+      const s=240;
+      grainTile.width=s; grainTile.height=s;
+      const img=gctx.createImageData(s,s);
+      for(let i=0;i<img.data.length;i+=4){
+        const base = 230 + Math.floor(Math.random()*18) - 9;
+        img.data[i]   = clamp(base + randi(-3,3),0,255);
+        img.data[i+1] = clamp(base + randi(-3,3),0,255);
+        img.data[i+2] = clamp(base + randi(-3,3),0,255);
+        img.data[i+3] = randi(10,28);
+      }
+      gctx.putImageData(img,0,0);
+      grainPattern = ctx.createPattern(grainTile,"repeat");
+    }
+
+    function drawAnimatedGrain(){
+      if(!grainPattern) return;
+      gOffX=(gOffX+gVelX)%grainTile.width;
+      gOffY=(gOffY+gVelY)%grainTile.height;
+      if(Math.random()<0.02){
+        gVelX = clamp(gVelX + rand(-0.08,0.08), 0.18, 0.60);
+        gVelY = clamp(gVelY + rand(-0.06,0.06), 0.12, 0.48);
+      }
+      ctx.save();
+      ctx.globalCompositeOperation="overlay";
+      ctx.globalAlpha=0.12 + (Math.random()-0.5)*0.02;
+      ctx.translate(-gOffX,-gOffY);
+      ctx.fillStyle=grainPattern;
+      ctx.fillRect(gOffX,gOffY, innerWidth+grainTile.width, innerHeight+grainTile.height);
+      ctx.restore();
+    }
+
+    // ---- layout anchors
+    let leftDot = { x:60, y:0, r:7.0 };
+    let rightDot= { x:0, y:0, r:7.0 };
+
+    function layoutAnchors(){
+      leftDot.x = 60;
+      leftDot.y = innerHeight*0.5;
+      rightDot.x = innerWidth-60;
+      rightDot.y = innerHeight*0.5;
+    }
+
+    function paintBG(){
+      ctx.save();
+      ctx.fillStyle = BG.hex;
+      ctx.fillRect(0,0,innerWidth,innerHeight);
+      ctx.restore();
+      drawAnimatedGrain();
+    }
+
+    function resize(){
+      const dpr=DPR();
+      canvas.width=Math.floor(innerWidth*dpr);
+      canvas.height=Math.floor(innerHeight*dpr);
+      ctx.setTransform(dpr,0,0,dpr,0,0);
+      layoutAnchors();
+      rebuildGrain();
+      paintBG();
+    }
+    addEventListener("resize", resize);
+
+    // ---- UI
+    document.getElementById("resetBtn").addEventListener("click", resetAll);
+    document.getElementById("saveBtn").addEventListener("click", ()=>{
+      const url = canvas.toDataURL("image/png");
+      const a=document.createElement("a");
+      a.href=url; a.download=`choices_${Date.now()}.png`;
+      document.body.appendChild(a); a.click(); a.remove();
+    });
+
+    function resetAll(){
+      points=[]; isDrawing=false; connected=false;
+      stamps.length=0; puffs.length=0; plates.length=0; sparks.length=0; ripples.length=0;
+      paintBG();
+    }
+
+    // ---- input
+    function getPos(e){
+      const r=canvas.getBoundingClientRect();
+      const x=(e.touches?e.touches[0].clientX:e.clientX)-r.left;
+      const y=(e.touches?e.touches[0].clientY:e.clientY)-r.top;
+      return {x,y};
+    }
+    function smoothPoint(prev,next,a=0.58){
+      return { x:prev.x+(next.x-prev.x)*a, y:prev.y+(next.y-prev.y)*a };
+    }
+
+    let isDrawing=false;
+    let points=[];
+    let lastMouse={x:0,y:0};
+    let spawnAcc=0;
+    let connected=false;
+
+    function startDraw(e){
+      const p=getPos(e);
+      isDrawing=true;
+      connected=false;
+      points=[p];
+      lastMouse=p;
+      spawnAcc=0;
+    }
+    function endDraw(){ isDrawing=false; }
+    function moveDraw(e){
+      if(!isDrawing) return;
+      const raw=getPos(e);
+      const prev=points[points.length-1]||raw;
+      const p=smoothPoint(prev,raw);
+
+      const d=dist(p,lastMouse);
+      if(d>1){
+        points.push(p);
+        if(points.length>1400) points.splice(0, points.length-1400);
+
+        const dx=p.x-lastMouse.x, dy=p.y-lastMouse.y;
+        const speed=Math.hypot(dx,dy);
+        const inv=1/Math.max(0.001,speed);
+        const ux=dx*inv, uy=dy*inv;
+
+        spawnAcc += d;
+        const step = 34;
+        while(spawnAcc>=step){
+          spawnAcc -= step;
+          spawnChoiceStamp(p.x,p.y,ux,uy,speed);
+          if(Math.random()<0.38) spawnInkPuff(p.x,p.y,speed);
+          if(Math.random()<0.22) spawnPlate(p.x,p.y,speed);
+          if(Math.random()<0.10) spawnMicroBurst(p.x,p.y,speed);
+        }
+
+        lastMouse=p;
+
+        if(!connected && dist(p,rightDot)<18){
+          connected=true;
+          triggerConnectionRings();
+          for(let i=0;i<18;i++) spawnChoiceStamp(rightDot.x,rightDot.y,rand(-1,1),rand(-1,1),22);
+        }
+      }
+      e.preventDefault?.();
+    }
+
+    canvas.addEventListener("mousedown", startDraw);
+    addEventListener("mousemove", moveDraw);
+    addEventListener("mouseup", endDraw);
+
+    canvas.addEventListener("touchstart",(e)=>{startDraw(e); e.preventDefault();},{passive:false});
+    canvas.addEventListener("touchmove",(e)=>{moveDraw(e);},{passive:false});
+    canvas.addEventListener("touchend", endDraw);
+
+    // ---- drawing base
+    const FADE_ALPHA=0.055;
+    function fadeFrame(){
+      ctx.save();
+      ctx.globalCompositeOperation="source-over";
+      ctx.fillStyle = rgba(BG.rgb, FADE_ALPHA);
+      ctx.fillRect(0,0,innerWidth,innerHeight);
+      ctx.restore();
+    }
+
+    function drawAnchors(){
+      ctx.save();
+      ctx.fillStyle = INK;
+      ctx.beginPath(); ctx.arc(leftDot.x,leftDot.y,leftDot.r,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(rightDot.x,rightDot.y,rightDot.r,0,Math.PI*2); ctx.fill();
+      ctx.restore();
+    }
+
+    function drawGuide(){
+      if(!points.length) return;
+      const last=points[points.length-1];
+      ctx.save();
+      ctx.strokeStyle="rgba(0,0,0,0.038)";
+      ctx.lineWidth=1.0;
+      ctx.setLineDash([9,10]);
+      ctx.beginPath();
+      ctx.moveTo(last.x,last.y);
+      ctx.lineTo(rightDot.x,rightDot.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawPath(){
+      if(points.length<2) return;
+
+      ctx.save();
+      ctx.strokeStyle="rgba(14,15,18,0.92)";
+      ctx.lineWidth=2.0;
+      ctx.lineCap="round"; ctx.lineJoin="round";
+      ctx.beginPath();
+      ctx.moveTo(points[0].x,points[0].y);
+      for(let i=1;i<points.length;i++) ctx.lineTo(points[i].x,points[i].y);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.strokeStyle="rgba(0,0,0,0.08)";
+      ctx.lineWidth=6.0;
+      ctx.lineCap="round"; ctx.lineJoin="round";
+      ctx.globalCompositeOperation="multiply";
+      ctx.beginPath();
+      ctx.moveTo(points[0].x,points[0].y);
+      for(let i=1;i<points.length;i+=2) ctx.lineTo(points[i].x,points[i].y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // ---- palette
+    const PALETTE = [
+      {r:24,g:26,b:30},{r:60,g:66,b:78},{r:118,g:128,b:148},
+      {r:210,g:220,b:242},{r:192,g:232,b:220},{r:232,g:206,b:236},{r:232,g:212,b:188},
+    ];
+    function pickTone(alphaMin=0.35, alphaMax=0.78){
+      let c;
+      if(Math.random()<0.80){
+        const v=randi(18,120);
+        c={r:v, g:clamp(v+randi(-8,8),0,255), b:clamp(v+randi(-10,10),0,255)};
+      }else{
+        c=PALETTE[randi(3,PALETTE.length-1)];
+      }
+      return `rgba(${c.r},${c.g},${c.b},${rand(alphaMin,alphaMax)})`;
+    }
+    function plateTint(){
+      const v=randi(222,248);
+      const a=rand(0.025,0.060);
+      return `rgba(${v},${v},${v},${a})`;
+    }
+
+    // ---- particles
+    const stamps=[], puffs=[], plates=[], sparks=[], ripples=[];
+    const BUDGET={ stamps:320, puffs:260, plates:180, sparks:140, ripples:12 };
+
+    const LETTER_POOL=("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&%#@+—·").split("");
+    function pickGlyph(){
+      const r=Math.random();
+      if(r<0.72) return LETTER_POOL[randi(0,51)];
+      if(r<0.92) return LETTER_POOL[randi(52,61)];
+      return LETTER_POOL[randi(62,LETTER_POOL.length-1)];
+    }
+
+    // ---- sprite cache
+    const spriteCache=new Map();
+    const spriteCanvas=document.createElement("canvas");
+    const sctx=spriteCanvas.getContext("2d");
+
+    function cacheKey(ch,style,sizeBin,toneIndex){ return `${ch}|${style}|${sizeBin}|${toneIndex}`; }
+
+    function makeGlyphSprite(ch,style,pxSize,tone){
+      const pad=Math.ceil(pxSize*1.35);
+      const W=pad*2, H=pad*2;
+      spriteCanvas.width=W; spriteCanvas.height=H;
+      sctx.clearRect(0,0,W,H);
+
+      sctx.save();
+      sctx.translate(W/2,H/2);
+      sctx.textAlign="center"; sctx.textBaseline="middle";
+      sctx.font=`italic ${Math.round(pxSize)}px "PPKyoto", serif`;
+
+      if(style==="outline"){
+        sctx.lineJoin="round";
+        sctx.lineWidth=Math.max(1.5,pxSize*0.12);
+        sctx.strokeStyle="rgba(255,255,255,0.92)";
+        sctx.strokeText(ch,0,0);
+        sctx.lineWidth=Math.max(1.0,pxSize*0.07);
+        sctx.strokeStyle="rgba(0,0,0,0.86)";
+        sctx.strokeText(ch,0,0);
+        sctx.fillStyle=tone; sctx.globalAlpha=0.40;
+        sctx.fillText(ch,0,0);
+        sctx.restore();
+        return {W,H, canvas:spriteCanvas};
+      }
+
+      sctx.fillStyle=tone; sctx.globalAlpha=0.90;
+      sctx.fillText(ch,0,0);
+      sctx.restore();
+
+      if(style==="dot"){
+        const img=sctx.getImageData(0,0,W,H);
+        sctx.clearRect(0,0,W,H);
+        const step=clamp(Math.round(pxSize/10),3,6);
+        for(let y=0;y<H;y+=step){
+          for(let x=0;x<W;x+=step){
+            const i=(y*W+x)*4+3;
+            const a=img.data[i]/255;
+            if(a>0.12){
+              const rr=rand(step*0.22,step*0.60);
+              sctx.globalAlpha=clamp(a,0,1)*rand(0.50,0.90);
+              sctx.fillStyle=tone;
+              sctx.beginPath();
+              sctx.arc(x+rand(-0.6,0.6), y+rand(-0.6,0.6), rr, 0, Math.PI*2);
+              sctx.fill();
+            }
+          }
+        }
+        sctx.globalAlpha=0.10;
+        sctx.fillStyle=PAPER_HI;
+        for(let k=0;k<randi(6,14);k++){
+          sctx.beginPath();
+          sctx.arc(rand(0,W), rand(0,H), rand(0.5,1.2), 0, Math.PI*2);
+          sctx.fill();
+        }
+        return {W,H, canvas:spriteCanvas};
+      }
+
+      if(style==="ink"){
+        const snap=sctx.getImageData(0,0,W,H);
+        sctx.clearRect(0,0,W,H);
+
+        const strips=9;
+        const stripH=Math.max(2, Math.floor(H/strips));
+        const tearAmp=clamp(pxSize*0.10,2,9);
+
+        for(let i=0;i<strips;i++){
+          const sy=i*stripH;
+          const sh=(i===strips-1)?(H-sy):stripH;
+          const dx=(hash(i*19.7+pxSize)-0.5)*tearAmp;
+          sctx.putImageData(snap, dx, 0, 0, sy, W, sh);
+        }
+
+        sctx.save();
+        sctx.globalCompositeOperation="multiply";
+        sctx.globalAlpha=0.10;
+        sctx.filter="blur(2px)";
+        sctx.drawImage(spriteCanvas,0,0);
+        sctx.restore();
+
+        return {W,H, canvas:spriteCanvas};
+      }
+
+      return {W,H, canvas:spriteCanvas};
+    }
+
+    function getStampSprite(ch,style,sizeBin,toneIndex){
+      const key=cacheKey(ch,style,sizeBin,toneIndex);
+      const cached=spriteCache.get(key);
+      if(cached) return cached;
+
+      const px=sizeBin;
+      const tone = (toneIndex===0)
+        ? `rgba(${randi(18,80)},${randi(18,80)},${randi(18,80)},0.92)`
+        : pickTone(0.55,0.92);
+
+      const made=makeGlyphSprite(ch,style,px,tone);
+
+      const c=document.createElement("canvas");
+      c.width=made.W; c.height=made.H;
+      c.getContext("2d").drawImage(made.canvas,0,0);
+
+      const out={ canvas:c, W:made.W, H:made.H };
+      spriteCache.set(key,out);
+
+      if(spriteCache.size>220){
+        const it=spriteCache.keys();
+        for(let k=0;k<60;k++){
+          const kk=it.next().value;
+          if(!kk) break;
+          spriteCache.delete(kk);
+        }
+      }
+      return out;
+    }
+
+    function spawnChoiceStamp(x,y,ux,uy,speed){
+      const ch=pickGlyph();
+      const sizeBin=[28,40,56,72][randi(0,3)];
+      const styleRoll=Math.random();
+      const style = styleRoll<0.52 ? "dot" : (styleRoll<0.82 ? "ink" : "outline");
+      const toneIndex = (Math.random()<0.18) ? 1 : 0;
+      const spr=getStampSprite(ch,style,sizeBin,toneIndex);
+
+      const ang=rand(-Math.PI,Math.PI);
+      const radial=rand(0.75,2.35)*(1+clamp(speed/80,0,0.35));
+      const rx=Math.cos(ang)*radial;
+      const ry=Math.sin(ang)*radial;
+
+      stamps.push({
+        x,y,
+        vx: rx + rand(-0.55,0.55) + ux*rand(0.00,0.35),
+        vy: ry + rand(-0.55,0.55) + uy*rand(0.00,0.35),
+        rot: rand(-1,1),
+        vr: rand(-0.02,0.02),
+        s: rand(0.65,1.10),
+        a: rand(0.55,0.95),
+        age:0,
+        life:randi(140,260),
+        spr, style,
+        seed:rand(0,9999)
+      });
+      if(stamps.length>BUDGET.stamps) stamps.splice(0, stamps.length-BUDGET.stamps);
+    }
+
+    function spawnInkPuff(x,y,speed){
+      puffs.push({
+        x,y,
+        vx:rand(-0.28,0.28), vy:rand(-0.28,0.28),
+        r:rand(18,44)*(1+clamp(speed/90,0,0.28)),
+        tint:pickTone(0.22,0.42),
+        age:0, life:randi(150,260),
+        seed:rand(0,9999)
+      });
+      if(puffs.length>BUDGET.puffs) puffs.splice(0, puffs.length-BUDGET.puffs);
+    }
+
+    function spawnPlate(x,y,speed){
+      plates.push({
+        x,y,
+        vx:rand(-0.55,0.55)*(1+clamp(speed/120,0,0.3)),
+        vy:rand(-0.55,0.55)*(1+clamp(speed/120,0,0.3)),
+        w:rand(28,78), h:rand(18,62),
+        rot:rand(-0.6,0.6), vr:rand(-0.01,0.01),
+        tint:plateTint(),
+        age:0, life:randi(180,320)
+      });
+      if(plates.length>BUDGET.plates) plates.splice(0, plates.length-BUDGET.plates);
+    }
+
+    function spawnMicroBurst(x,y,speed){
+      const count=randi(6,11);
+      const base=clamp(speed*0.06,0.4,1.4);
+      for(let i=0;i<count;i++){
+        const a=rand(-Math.PI,Math.PI);
+        const v=rand(0.5,1.6)+base*rand(0.2,0.8);
+        sparks.push({
+          x,y,
+          vx:Math.cos(a)*v, vy:Math.sin(a)*v,
+          r:rand(0.6,1.5),
+          tint:pickTone(0.08,0.18),
+          age:0, life:randi(36,70),
+          kind:(Math.random()<0.30)?"line":"dot",
+          ang:a+rand(-0.35,0.35),
+          len:rand(6,14)
+        });
+      }
+      if(sparks.length>BUDGET.sparks) sparks.splice(0, sparks.length-BUDGET.sparks);
+    }
+
+    function drawPuff(p){
+      const tt=p.age/p.life;
+      const alpha=clamp(1-tt,0,1);
+      p.vx*=0.994; p.vy*=0.994;
+      p.x+=p.vx; p.y+=p.vy;
+      const R=p.r*(0.85+tt*1.05);
+
+      ctx.save();
+      ctx.globalAlpha=alpha*0.18;
+      ctx.fillStyle=p.tint;
+      ctx.shadowBlur=12;
+      ctx.shadowColor=p.tint;
+
+      for(let i=0;i<4;i++){
+        const a=rand(-Math.PI,Math.PI);
+        const rr=rand(R*0.18,R*0.85);
+        const px=p.x+Math.cos(a)*rr;
+        const py=p.y+Math.sin(a)*rr;
+        const pr=rand(R*0.28,R*0.58);
+        ctx.beginPath();
+        ctx.arc(px,py,pr,0,Math.PI*2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      if(hash(p.seed+p.age*0.17)<0.020){
+        ctx.save();
+        ctx.globalAlpha=alpha*0.08;
+        ctx.fillStyle=PAPER_HI;
+        ctx.beginPath();
+        ctx.arc(p.x+rand(-8,8), p.y+rand(-8,8), rand(0.6,1.4), 0, Math.PI*2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    function roundRectPath(w,h,r){
+      const rr=Math.max(2,r);
+      ctx.beginPath();
+      ctx.moveTo(-w/2+rr, -h/2);
+      ctx.lineTo(w/2-rr, -h/2);
+      ctx.quadraticCurveTo(w/2,-h/2, w/2,-h/2+rr);
+      ctx.lineTo(w/2, h/2-rr);
+      ctx.quadraticCurveTo(w/2,h/2, w/2-rr,h/2);
+      ctx.lineTo(-w/2+rr, h/2);
+      ctx.quadraticCurveTo(-w/2,h/2, -w/2,h/2-rr);
+      ctx.lineTo(-w/2, -h/2+rr);
+      ctx.quadraticCurveTo(-w/2,-h/2, -w/2+rr,-h/2);
+      ctx.closePath();
+    }
+
+    function drawPlate(pl){
+      const tt=pl.age/pl.life;
+      const alpha=clamp(1-tt,0,1);
+      pl.vx*=0.992; pl.vy*=0.992;
+      pl.x+=pl.vx; pl.y+=pl.vy;
+      pl.rot+=pl.vr;
+
+      ctx.save();
+      ctx.translate(pl.x,pl.y);
+      ctx.rotate(pl.rot);
+      ctx.globalAlpha=alpha;
+      ctx.fillStyle=pl.tint;
+      ctx.shadowBlur=10;
+      ctx.shadowColor="rgba(0,0,0,0.05)";
+      const w=pl.w*(0.96+tt*0.35);
+      const h=pl.h*(0.96+tt*0.35);
+      roundRectPath(w,h, Math.min(w,h)*0.22);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawStamp(s){
+      const tt=s.age/s.life;
+      const alpha=clamp(1-tt,0,1);
+      s.vx*=0.988; s.vy*=0.988;
+      s.x+=s.vx*0.80; s.y+=s.vy*0.80;
+      s.rot+=s.vr;
+      const wob=(hash(s.seed+s.age*0.13)-0.5)*0.65;
+      const scale=s.s*(0.92+tt*0.10);
+
+      ctx.save();
+      ctx.translate(s.x,s.y);
+      ctx.rotate(s.rot*0.50 + wob*0.10);
+      ctx.globalAlpha=alpha*s.a;
+      ctx.shadowBlur=10;
+      ctx.shadowColor="rgba(0,0,0,0.12)";
+      const W=s.spr.W, H=s.spr.H;
+      ctx.drawImage(s.spr.canvas, -W/2*scale, -H/2*scale, W*scale, H*scale);
+
+      if(s.style!=="outline" && (s.age%6===0)){
+        ctx.globalAlpha=alpha*s.a*0.14;
+        const ox=(hash(s.seed+s.age*0.21)-0.5)*6.0;
+        const oy=(hash(s.seed+s.age*0.37)-0.5)*6.0;
+        ctx.drawImage(s.spr.canvas, (-W/2+ox)*scale, (-H/2+oy)*scale, W*scale, H*scale);
+      }
+      ctx.restore();
+    }
+
+    function drawSpark(sp){
+      const tt=sp.age/sp.life;
+      const alpha=clamp(1-tt,0,1);
+      sp.vx*=0.962; sp.vy*=0.962;
+      sp.x+=sp.vx; sp.y+=sp.vy;
+
+      ctx.save();
+      ctx.globalAlpha=alpha;
+      ctx.shadowBlur=6;
+      ctx.shadowColor="rgba(0,0,0,0.10)";
+
+      if(sp.kind==="line"){
+        ctx.strokeStyle=sp.tint;
+        ctx.lineWidth=1.0;
+        ctx.translate(sp.x,sp.y);
+        ctx.rotate(sp.ang);
+        ctx.beginPath();
+        ctx.moveTo(0,0);
+        ctx.lineTo(sp.len*(0.55+0.45*(1-tt)), 0);
+        ctx.stroke();
+      }else{
+        ctx.fillStyle=sp.tint;
+        ctx.beginPath();
+        ctx.arc(sp.x,sp.y, sp.r*(0.7+0.3*(1-tt)), 0, Math.PI*2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // ---- liquid rings
+    let frame=0;
+    function makeRing(x,y,alpha=0.10,startAge=0){
+      return { x,y, r:0, v:rand(10,15), w:rand(0.70,1.30),
+        life:randi(110,160), age:startAge, alpha,
+        seed:rand(0,9999), phase:rand(0,Math.PI*2),
+        tint:"rgba(14,15,18,0.86)"
+      };
+    }
+    function triggerConnectionRings(){
+      const cx=innerWidth*0.5, cy=innerHeight*0.5;
+      for(let i=0;i<3;i++) ripples.push(makeRing(cx,cy,0.080+i*0.012,-i*12));
+      ripples.push(makeRing(rightDot.x,rightDot.y,0.110,0));
+      if(ripples.length>BUDGET.ripples) ripples.splice(0, ripples.length-BUDGET.ripples);
+    }
+    function drawLiquidRing(r){
+      if(r.age<0) return;
+      const tt=r.age/r.life;
+      const alpha=r.alpha*(1-tt);
+      const amp=(1-tt)*5.4;
+      const baseR=r.r;
+      const seg=120;
+      const step=(Math.PI*2)/seg;
+
+      ctx.save();
+      ctx.globalAlpha=clamp(alpha,0,1);
+      ctx.strokeStyle=r.tint;
+      ctx.lineWidth=Math.max(0.7,r.w);
+
+      ctx.beginPath();
+      for(let i=0;i<=seg;i++){
+        const a=i*step;
+        const n1=Math.sin(a*3 + r.phase + frame*0.010);
+        const n2=Math.sin(a*7 + r.seed + frame*0.014);
+        const n3=(hash(r.seed + i*12.73)-0.5)*2.0;
+        const wob=(n1*0.55 + n2*0.30 + n3*0.15)*amp;
+        const rr=baseR+wob;
+        const x=r.x+Math.cos(a)*rr;
+        const y=r.y+Math.sin(a)*rr;
+        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // ---- loop
+    function step(){
+      frame++;
+      fadeFrame();
+
+      drawPath();
+      drawAnchors();          // ✅ 점은 매 프레임 무조건 그려짐
+      if(isDrawing) drawGuide();
+
+      for(let i=puffs.length-1;i>=0;i--){
+        const p=puffs[i];
+        p.age++; drawPuff(p);
+        if(p.age>=p.life) puffs.splice(i,1);
+      }
+      for(let i=plates.length-1;i>=0;i--){
+        const pl=plates[i];
+        pl.age++; drawPlate(pl);
+        if(pl.age>=pl.life) plates.splice(i,1);
+      }
+      for(let i=stamps.length-1;i>=0;i--){
+        const s=stamps[i];
+        s.age++; drawStamp(s);
+        if(s.age>=s.life) stamps.splice(i,1);
+      }
+      for(let i=sparks.length-1;i>=0;i--){
+        const sp=sparks[i];
+        sp.age++; drawSpark(sp);
+        if(sp.age>=sp.life) sparks.splice(i,1);
+      }
+      for(let i=ripples.length-1;i>=0;i--){
+        const r=ripples[i];
+        r.age++;
+        if(r.age>=0){
+          r.r += r.v;
+          r.v *= 0.993;
+          r.w *= 0.996;
+          drawLiquidRing(r);
+        }
+        if(r.age>r.life) ripples.splice(i,1);
+      }
+
+      drawAnimatedGrain();
+      requestAnimationFrame(step);
+    }
+
+    // ---- init
+    resize();
+    requestAnimationFrame(step);
+  </script>
+</body>
+</html>
